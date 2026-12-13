@@ -1,18 +1,23 @@
-const udp = require("node:dgram").createSocket("udp4");
-const crypto = require("node:crypto");
-const key = crypto.randomBytes(16);
-console.log("Private room code:",key.toString("hex"));
-const peers = [null,null];
-const last = [0n,0n];
-udp.on("message",(b,r)=>{
-  if(b.length!==57 || b[0]>1)return;
-  const tag=crypto.createHmac("sha256",key).update(b.subarray(0,25)).digest();
-  if(!crypto.timingSafeEqual(tag,b.subarray(25)))return;
-  const role=b[0], seq=b.readBigInt64LE(1);
-  if(seq<=last[role])return;
-  last[role]=seq;
-  peers[role]={address:r.address,port:r.port,time:Date.now()};
-  const other=peers[1-role];
-  if(other && Date.now()-other.time<5000)udp.send(b,other.port,other.address);
-});
-udp.bind(28137,"0.0.0.0",()=>console.log("Listening on UDP 28137"));
+const crypto=require('node:crypto');
+const key=process.env.ROOM_CODE;
+if(!/^[0-9a-f]{32}$/i.test(key||''))throw Error('Set ROOM_CODE to 32 hex characters');
+const last=[0n,0n],frames=[null,null],times=[0,0];
+require('node:http').createServer((req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  function finish(status,data){res.writeHead(status);res.end(data)}
+  if(req.method==='GET' && req.url==='/')return finish(200,'Winter Duo ready');
+  if(req.method!=='POST'||req.url!=='/sync'||req.headers['content-length']!=='57')return finish(400);
+  const parts=[];
+  req.on('data',p=>parts.push(p));
+  req.on('end',()=>{
+    const b=Buffer.concat(parts),i=b[0];
+    if(b.length!==57||i>1)return finish(400);
+    const tag=crypto.createHmac('sha256',Buffer.from(key,'hex')).update(b.subarray(0,25)).digest();
+    if(!crypto.timingSafeEqual(tag,b.subarray(25)))return finish(403);
+    const seq=b.readBigInt64LE(1);
+    if(seq<=last[i])return finish(409);
+    last[i]=seq;frames[i]=b;times[i]=Date.now();
+    if(Date.now()-times[1-i]<3000)return finish(200,frames[1-i]);
+    finish(204);
+  });
+}).listen(Number(process.env.PORT||10000),'0.0.0.0',()=>console.log('Winter Duo ready'));
