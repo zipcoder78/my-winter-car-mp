@@ -1,3 +1,25 @@
+let world=null,expires=0;
+function transfer(req,res,finish){
+  const size=Number(req.headers['content-length']);
+  if(req.method!=='POST'||!Number.isInteger(size)||size<0||size>16777216)return finish(400);
+  const t=req.headers['x-time'],sig=req.headers['x-auth']||'';
+  if(!/^\d+$/.test(t)||Math.abs(Date.now()-Number(t))>120000||!/^[a-f0-9]{64}$/.test(sig))return finish(403);
+  const chunks=[];
+  req.on('data',c=>chunks.push(c));
+  req.on('end',()=>{
+    const data=Buffer.concat(chunks);
+    const mac=crypto.createHmac('sha256',Buffer.from(key,'hex')).update(req.url+'|'+t+'|').update(data).digest();
+    if(!crypto.timingSafeEqual(mac,Buffer.from(sig,'hex')))return finish(403);
+    if(req.url==='/host'){
+      world=data;expires=Date.now()+1800000;
+      const expiry=expires;
+      setTimeout(()=>{if(expires===expiry)world=null},1800000).unref();
+      return finish(204);
+    }
+    if(!world||Date.now()>expires)return finish(404);
+    finish(200,world);
+  });
+}
 const crypto=require('node:crypto');
 const key=process.env.ROOM_CODE;
 if(!/^[0-9a-f]{32}$/i.test(key||''))throw Error('Set ROOM_CODE to 32 hex characters');
@@ -6,6 +28,7 @@ require('node:http').createServer((req,res)=>{
   res.setHeader('Cache-Control','no-store');
   function finish(status,data){res.writeHead(status);res.end(data)}
   if(req.method==='GET' && req.url==='/')return finish(200,'Winter Duo ready');
+  if(req.url==='/host'||req.url==='/guest')return transfer(req,res,finish);
   if(req.method!=='POST'||req.url!=='/sync'||req.headers['content-length']!=='57')return finish(400);
   const parts=[];
   req.on('data',p=>parts.push(p));
@@ -21,3 +44,4 @@ require('node:http').createServer((req,res)=>{
     finish(204);
   });
 }).listen(Number(process.env.PORT||10000),'0.0.0.0',()=>console.log('Winter Duo ready'));
+
